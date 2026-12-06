@@ -26,6 +26,7 @@ var (
 	awaitEventAgentBead            string
 	awaitEventCleanup              bool
 	awaitEventContextCheckInterval string
+	awaitEventRig                  string
 )
 
 // validChannelName is a convenience alias for the canonical regex in channelevents.
@@ -43,6 +44,13 @@ Events are emitted via "gt mol step emit-event" or programmatically.
 Channels are single-consumer: only one process should watch a given channel
 at a time. If multiple consumers watch the same channel with --cleanup,
 events may be deleted before all consumers read them.
+
+RIG SCOPE:
+Channel directories are town-level and shared by every rig. With --rig (or,
+on the refinery channel, by default the current rig from GT_RIG), only events
+whose payload "rig" equals that rig, or that carry no rig at all (legacy
+events), are returned and cleaned up. Events addressed to another rig are left
+untouched for that rig's consumer.
 
 EVENT FORMAT:
 Events are JSON files in ~/gt/events/<channel>/*.event:
@@ -129,6 +137,8 @@ func init() {
 		"Delete event files after reading them")
 	moleculeAwaitEventCmd.Flags().StringVar(&awaitEventContextCheckInterval, "context-check-interval", "",
 		"Yield after this wall-clock interval so the caller can assess context (e.g., 5m). Returns reason 'context-yield'.")
+	moleculeAwaitEventCmd.Flags().StringVar(&awaitEventRig, "rig", "",
+		"Only consume events addressed to this rig (payload rig) or carrying no rig (default on the refinery channel: $GT_RIG)")
 	moleculeAwaitEventCmd.Flags().BoolVar(&moleculeJSON, "json", false,
 		"Output as JSON")
 	_ = moleculeAwaitEventCmd.MarkFlagRequired("channel")
@@ -153,6 +163,7 @@ func runMoleculeAwaitEvent(cmd *cobra.Command, args []string) error {
 	if err := os.MkdirAll(eventDir, 0755); err != nil {
 		return fmt.Errorf("creating event directory: %w", err)
 	}
+	rig := resolveAwaitEventRig(awaitEventChannel, awaitEventRig)
 
 	// Read current idle cycles and backoff window from agent bead
 	var idleCycles int
@@ -232,7 +243,7 @@ func runMoleculeAwaitEvent(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	result, err := waitForEventFiles(ctx, eventDir, contextCheckInterval)
+	result, err := waitForEventFiles(ctx, eventDir, rig, contextCheckInterval)
 	if err != nil {
 		return fmt.Errorf("event watch failed: %w", err)
 	}
@@ -271,11 +282,10 @@ func runMoleculeAwaitEvent(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Cleanup event files if requested
+	// Cleanup event files if requested. Only the events returned to this
+	// consumer (already filtered by rig) are removed.
 	if awaitEventCleanup && result.Reason == "event" {
-		for _, ef := range result.Events {
-			_ = os.Remove(ef.Path)
-		}
+		cleanupEventFiles(result)
 	}
 
 	// Set effort level based on idle cycles.
@@ -331,6 +341,26 @@ func runMoleculeAwaitEvent(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// resolveAwaitEventRig returns the rig whose events this consumer handles.
+// An explicit --rig wins; on rig-scoped channels (refinery) it defaults to the
+// current agent's rig from GT_RIG. Empty means unscoped: every event matches.
+func resolveAwaitEventRig(channel, flagRig string) string {
+	if flagRig != "" {
+		return flagRig
+	}
+	if channelevents.RigScopedChannel(channel) {
+		return os.Getenv("GT_RIG")
+	}
+	return ""
+}
+
+// cleanupEventFiles deletes the event files returned to this consumer.
+func cleanupEventFiles(result *AwaitEventResult) {
+	for _, ef := range result.Events {
+		_ = os.Remove(ef.Path)
+	}
+}
+
 // calculateEventTimeout mirrors calculateEffectiveTimeout for await-event.
 func calculateEventTimeout(idleCycles int) (time.Duration, error) {
 	if awaitEventBackoffBase != "" {
@@ -373,9 +403,12 @@ func calculateEventTimeout(idleCycles int) (time.Duration, error) {
 // after the given wall-clock duration. This allows the caller (a patrol agent) to
 // assess context usage before re-entering the wait, preventing unbounded context
 // accumulation during long idle periods.
-func waitForEventFiles(ctx context.Context, eventDir string, contextCheckAfter time.Duration) (*AwaitEventResult, error) {
+//
+// rig, when non-empty, restricts the wait to events addressed to that rig or
+// carrying no rig (see channelevents.TargetsRig).
+func waitForEventFiles(ctx context.Context, eventDir, rig string, contextCheckAfter time.Duration) (*AwaitEventResult, error) {
 	// Check for already-pending events
-	events, err := readPendingEvents(eventDir)
+	events, err := readPendingEvents(eventDir, rig)
 	if err != nil {
 		return nil, err
 	}
@@ -419,7 +452,7 @@ func waitForEventFiles(ctx context.Context, eventDir string, contextCheckAfter t
 			// read so a stuck filesystem can't prevent us from returning —
 			// the wait has already timed out, and reporting timeout is
 			// more useful than hanging indefinitely on the last read.
-			events = readPendingEventsBounded(ctx, eventDir, 500*time.Millisecond)
+			events = readPendingEventsBounded(ctx, eventDir, rig, 500*time.Millisecond)
 			if len(events) > 0 {
 				return &AwaitEventResult{
 					Reason: "event",
@@ -430,7 +463,7 @@ func waitForEventFiles(ctx context.Context, eventDir string, contextCheckAfter t
 		case <-contextYieldC:
 			// Context-check interval elapsed. Do a final event check before
 			// yielding — if an event just arrived, return it instead.
-			events = readPendingEventsBounded(ctx, eventDir, 500*time.Millisecond)
+			events = readPendingEventsBounded(ctx, eventDir, rig, 500*time.Millisecond)
 			if len(events) > 0 {
 				return &AwaitEventResult{
 					Reason: "event",
@@ -451,7 +484,7 @@ func waitForEventFiles(ctx context.Context, eventDir string, contextCheckAfter t
 			}
 			ch := make(chan readRes, 1)
 			go func() {
-				ev, er := readPendingEvents(eventDir)
+				ev, er := readPendingEvents(eventDir, rig)
 				ch <- readRes{events: ev, err: er}
 			}()
 			select {
@@ -477,10 +510,10 @@ func waitForEventFiles(ctx context.Context, eventDir string, contextCheckAfter t
 // readPendingEventsBounded runs readPendingEvents in a goroutine and returns
 // whatever it produces within the given budget, or nil if it doesn't finish.
 // ctx is also honored — whichever deadline fires first wins.
-func readPendingEventsBounded(ctx context.Context, dir string, budget time.Duration) []EventFile {
+func readPendingEventsBounded(ctx context.Context, dir, rig string, budget time.Duration) []EventFile {
 	ch := make(chan []EventFile, 1)
 	go func() {
-		events, _ := readPendingEvents(dir)
+		events, _ := readPendingEvents(dir, rig)
 		ch <- events
 	}()
 	select {
@@ -500,8 +533,9 @@ func readPendingEventsBounded(ctx context.Context, dir string, budget time.Durat
 	}
 }
 
-// readPendingEvents reads all .event files from the directory.
-func readPendingEvents(dir string) ([]EventFile, error) {
+// readPendingEvents reads the .event files from the directory, skipping those
+// addressed to a rig other than rig (when rig is non-empty).
+func readPendingEvents(dir, rig string) ([]EventFile, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -526,6 +560,9 @@ func readPendingEvents(dir string) ([]EventFile, error) {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			continue // skip unreadable files
+		}
+		if !channelevents.TargetsRig(data, rig) {
+			continue // addressed to another rig's consumer
 		}
 		events = append(events, EventFile{
 			Path:    path,

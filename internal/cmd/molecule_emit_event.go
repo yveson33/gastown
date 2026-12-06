@@ -27,6 +27,12 @@ EVENT FORMAT:
 Creates a JSON file at ~/gt/events/<channel>/<timestamp>.event:
   {"type": "...", "channel": "...", "timestamp": "...", "payload": {...}}
 
+RIG SCOPE:
+The refinery channel is shared by the refineries of every rig. An event whose
+payload has rig=<rig> is consumed only by that rig's refinery. When no rig
+payload is given on the refinery channel, rig=$GT_RIG is added automatically
+(if set); without a rig the event is visible to every rig's refinery.
+
 EXAMPLES:
   # Emit a MERGE_READY event for the refinery
   gt mol step emit-event --channel refinery --type MERGE_READY \
@@ -65,7 +71,11 @@ func init() {
 }
 
 func runMoleculeEmitEvent(cmd *cobra.Command, args []string) error {
-	path, err := channelevents.Emit(emitEventChannel, emitEventType, emitEventPayload)
+	// On rig-scoped channels (refinery), address the event to the emitter's
+	// rig unless a rig= payload was given, so that only that rig's consumer
+	// picks it up.
+	payload := channelevents.WithDefaultRig(emitEventChannel, emitEventPayload, os.Getenv("GT_RIG"))
+	path, err := channelevents.Emit(emitEventChannel, emitEventType, payload)
 	if err != nil {
 		return err
 	}

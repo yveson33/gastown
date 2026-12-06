@@ -23,6 +23,7 @@ import (
 	beadsdk "github.com/steveyegge/beads"
 	"github.com/steveyegge/gastown/internal/beads"
 	"github.com/steveyegge/gastown/internal/boot"
+	"github.com/steveyegge/gastown/internal/channelevents"
 	agentconfig "github.com/steveyegge/gastown/internal/config"
 	"github.com/steveyegge/gastown/internal/constants"
 	"github.com/steveyegge/gastown/internal/deacon"
@@ -1732,13 +1733,30 @@ func (d *Daemon) ensureWitnessesRunning() {
 // Used to gate agent spawning: don't burn API credits starting a Claude session when
 // there's nothing to process. The agent's await-event handles the actual consumption.
 func (d *Daemon) hasPendingEvents(channel string) bool {
+	return d.hasPendingEventsForRig(channel, "")
+}
+
+// hasPendingEventsForRig is hasPendingEvents restricted to events addressed to
+// rig (or carrying no rig). Shared channels such as refinery hold events for
+// every rig; another rig's events must not spawn this rig's agent.
+func (d *Daemon) hasPendingEventsForRig(channel, rig string) bool {
 	eventDir := filepath.Join(d.config.TownRoot, "events", channel)
 	entries, err := os.ReadDir(eventDir)
 	if err != nil {
 		return false // Directory doesn't exist or unreadable = no pending events
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".event") {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".event") {
+			continue
+		}
+		if rig == "" {
+			return true
+		}
+		data, err := os.ReadFile(filepath.Join(eventDir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		if channelevents.TargetsRig(data, rig) {
 			return true
 		}
 	}
@@ -1842,7 +1860,7 @@ func (d *Daemon) ensureRefineryRunning(rigName string) {
 	// If a refinery session is already running, Start() returns ErrAlreadyRunning (cheap).
 	// But spawning a NEW session with an empty queue burns API credits for nothing.
 	// The refinery formula uses await-event internally, so it will wake when events appear.
-	if !d.hasPendingEvents("refinery") {
+	if !d.hasPendingEventsForRig("refinery", rigName) {
 		// Check if session already exists before skipping — let running sessions continue
 		r := &rig.Rig{
 			Name: rigName,

@@ -113,3 +113,49 @@ func TestEmitToTown_CreatesDirectory(t *testing.T) {
 		t.Errorf("channel dir should exist after emit: %v", err)
 	}
 }
+
+// The refinery channel is shared by the refineries of every rig. An event whose
+// payload carries a rig targets that rig only; a legacy event without a rig
+// stays visible to every consumer (backward compatibility).
+func TestTargetsRig(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		data string
+		rig  string
+		want bool
+	}{
+		{"unscoped consumer sees everything", `{"type":"MQ_SUBMIT","payload":{"rig":"rig-a"}}`, "", true},
+		{"same rig", `{"type":"MQ_SUBMIT","payload":{"rig":"rig-a"}}`, "rig-a", true},
+		{"other rig", `{"type":"MQ_SUBMIT","payload":{"rig":"rig-a"}}`, "rig-b", false},
+		{"legacy event without rig", `{"type":"MQ_SUBMIT","payload":{"source":"sling"}}`, "rig-b", true},
+		{"empty rig", `{"type":"MQ_SUBMIT","payload":{"rig":""}}`, "rig-b", true},
+		{"no payload", `{"type":"PATROL_WAKE"}`, "rig-b", true},
+		{"unparseable JSON", `not json`, "rig-b", true},
+	}
+	for _, tc := range cases {
+		if got := TargetsRig([]byte(tc.data), tc.rig); got != tc.want {
+			t.Errorf("%s: TargetsRig(%s, %q) = %v, want %v", tc.name, tc.data, tc.rig, got, tc.want)
+		}
+	}
+}
+
+func TestWithDefaultRig(t *testing.T) {
+	t.Parallel()
+	got := WithDefaultRig("refinery", []string{"source=witness"}, "rig-a")
+	if strings.Join(got, ",") != "source=witness,rig=rig-a" {
+		t.Errorf("refinery event without rig: got %v", got)
+	}
+	got = WithDefaultRig("refinery", []string{"rig=rig-b"}, "rig-a")
+	if strings.Join(got, ",") != "rig=rig-b" {
+		t.Errorf("explicit rig overwritten: got %v", got)
+	}
+	got = WithDefaultRig("refinery", []string{"source=x"}, "")
+	if strings.Join(got, ",") != "source=x" {
+		t.Errorf("unknown rig: got %v", got)
+	}
+	got = WithDefaultRig("mayor", []string{"source=x"}, "rig-a")
+	if strings.Join(got, ",") != "source=x" {
+		t.Errorf("non rig-scoped channel modified: got %v", got)
+	}
+}

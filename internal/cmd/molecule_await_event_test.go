@@ -175,7 +175,7 @@ func TestAwaitEventResult(t *testing.T) {
 func TestReadPendingEvents(t *testing.T) {
 	t.Run("empty directory", func(t *testing.T) {
 		dir := t.TempDir()
-		events, err := readPendingEvents(dir)
+		events, err := readPendingEvents(dir, "")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -185,7 +185,7 @@ func TestReadPendingEvents(t *testing.T) {
 	})
 
 	t.Run("nonexistent directory", func(t *testing.T) {
-		events, err := readPendingEvents("/tmp/nonexistent-dir-test-" + t.Name())
+		events, err := readPendingEvents("/tmp/nonexistent-dir-test-"+t.Name(), "")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -201,7 +201,7 @@ func TestReadPendingEvents(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		events, err := readPendingEvents(dir)
+		events, err := readPendingEvents(dir, "")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -227,7 +227,7 @@ func TestReadPendingEvents(t *testing.T) {
 			}
 		}
 
-		events, err := readPendingEvents(dir)
+		events, err := readPendingEvents(dir, "")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -250,7 +250,7 @@ func TestReadPendingEvents(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, "002.json"), []byte(`{"type":"B"}`), 0644)
 		os.Mkdir(filepath.Join(dir, "subdir.event"), 0755) // directory, not file
 
-		events, err := readPendingEvents(dir)
+		events, err := readPendingEvents(dir, "")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -302,7 +302,7 @@ func TestWaitForEventFilesPolling(t *testing.T) {
 	}()
 
 	start := time.Now()
-	result, err := waitForEventFiles(ctx, dir, 0)
+	result, err := waitForEventFiles(ctx, dir, "", 0)
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -332,7 +332,7 @@ func TestWaitForEventFilesWithPending(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result, err := waitForEventFiles(ctx, dir, 0)
+	result, err := waitForEventFiles(ctx, dir, "", 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -351,7 +351,7 @@ func TestWaitForEventFilesTimeout(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-1*time.Second))
 	defer cancel()
 
-	result, err := waitForEventFiles(ctx, dir, 0)
+	result, err := waitForEventFiles(ctx, dir, "", 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -364,7 +364,7 @@ func TestWaitForEventFilesNoDeadline(t *testing.T) {
 	// With a context that has no deadline, should return timeout immediately.
 	dir := t.TempDir()
 
-	result, err := waitForEventFiles(context.Background(), dir, 0)
+	result, err := waitForEventFiles(context.Background(), dir, "", 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -384,7 +384,7 @@ func TestWaitForEventFilesTimeoutWithPolling(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	result, err := waitForEventFiles(ctx, dir, 0)
+	result, err := waitForEventFiles(ctx, dir, "", 0)
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -403,7 +403,7 @@ func TestReadPendingEventsBoundedFinishes(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a.event"), []byte(`{"type":"X"}`), 0644)
 
-	events := readPendingEventsBounded(context.Background(), dir, 2*time.Second)
+	events := readPendingEventsBounded(context.Background(), dir, "", 2*time.Second)
 	if len(events) != 1 {
 		t.Errorf("expected 1 event, got %d", len(events))
 	}
@@ -417,7 +417,7 @@ func TestReadPendingEventsBoundedCtxDone(t *testing.T) {
 	cancel()
 
 	start := time.Now()
-	_ = readPendingEventsBounded(ctx, dir, 5*time.Second)
+	_ = readPendingEventsBounded(ctx, dir, "", 5*time.Second)
 	elapsed := time.Since(start)
 	if elapsed > 500*time.Millisecond {
 		t.Errorf("bounded read took %v with cancelled ctx; expected prompt return", elapsed)
@@ -436,7 +436,7 @@ func TestWaitForEventFilesContextYield(t *testing.T) {
 	yieldAfter := 600 * time.Millisecond
 
 	start := time.Now()
-	result, err := waitForEventFiles(ctx, dir, yieldAfter)
+	result, err := waitForEventFiles(ctx, dir, "", yieldAfter)
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -469,7 +469,7 @@ func TestWaitForEventFilesContextYieldEventWins(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, "early.event"), []byte(`{"type":"MERGE_READY"}`), 0644)
 	}()
 
-	result, err := waitForEventFiles(ctx, dir, yieldAfter)
+	result, err := waitForEventFiles(ctx, dir, "", yieldAfter)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -492,7 +492,7 @@ func TestWaitForEventFilesContextYieldTimeoutWins(t *testing.T) {
 
 	yieldAfter := 5 * time.Second
 
-	result, err := waitForEventFiles(ctx, dir, yieldAfter)
+	result, err := waitForEventFiles(ctx, dir, "", yieldAfter)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -511,7 +511,7 @@ func TestWaitForEventFilesNoContextYieldWhenZero(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	result, err := waitForEventFiles(ctx, dir, 0) // zero = no yield
+	result, err := waitForEventFiles(ctx, dir, "", 0) // zero = no yield
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -703,5 +703,102 @@ func TestEventFileStruct(t *testing.T) {
 	}
 	if parsed["type"] != "MQ_SUBMIT" {
 		t.Errorf("type = %v, want MQ_SUBMIT", parsed["type"])
+	}
+}
+
+// A rig's refinery must neither read nor delete (--cleanup) an event addressed
+// to another rig's refinery; legacy events without a rig stay consumable.
+func TestAwaitEventRigFilter(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"001.event": `{"type":"MQ_SUBMIT","payload":{"source":"sling","rig":"rig-a"}}`,
+		"002.event": `{"type":"MQ_SUBMIT","payload":{"source":"sling","rig":"rig-b"}}`,
+		"003.event": `{"type":"PATROL_WAKE","payload":{"source":"witness"}}`,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	result, err := waitForEventFiles(ctx, dir, "rig-b", 0)
+	if err != nil {
+		t.Fatalf("waitForEventFiles: %v", err)
+	}
+	var got []string
+	for _, ef := range result.Events {
+		got = append(got, filepath.Base(ef.Path))
+	}
+	if len(got) != 2 || got[0] != "002.event" || got[1] != "003.event" {
+		t.Fatalf("rig-b received %v, want [002.event 003.event]", got)
+	}
+
+	cleanupEventFiles(result)
+	if _, err := os.Stat(filepath.Join(dir, "001.event")); err != nil {
+		t.Errorf("rig-a's event was deleted by rig-b's consumer: %v", err)
+	}
+	for _, name := range []string{"002.event", "003.event"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s should have been cleaned up (err=%v)", name, err)
+		}
+	}
+
+	// rig-a still gets its own event.
+	result, err = waitForEventFiles(ctx, dir, "rig-a", 0)
+	if err != nil {
+		t.Fatalf("waitForEventFiles rig-a: %v", err)
+	}
+	if len(result.Events) != 1 || filepath.Base(result.Events[0].Path) != "001.event" {
+		t.Fatalf("rig-a received %+v, want 001.event", result.Events)
+	}
+}
+
+// When only another rig's event is pending, the refinery does not wake up.
+func TestAwaitEventRigFilterIgnoresOtherRigUntilTimeout(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "001.event"),
+		[]byte(`{"type":"MQ_SUBMIT","payload":{"rig":"rig-a"}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
+	defer cancel()
+	result, err := waitForEventFiles(ctx, dir, "rig-b", 0)
+	if err != nil {
+		t.Fatalf("waitForEventFiles: %v", err)
+	}
+	if result.Reason != "timeout" {
+		t.Errorf("reason = %q, want timeout", result.Reason)
+	}
+}
+
+func TestResolveAwaitEventRig(t *testing.T) {
+	t.Setenv("GT_RIG", "rig-b")
+	cases := []struct {
+		channel, flag, want string
+	}{
+		{"refinery", "", "rig-b"},      // defaults to GT_RIG
+		{"refinery", "rig-a", "rig-a"}, // explicit --rig wins
+		{"mayor", "", ""},              // not rig-scoped: no implicit filter
+		{"mayor", "rig-a", "rig-a"},
+	}
+	for _, tc := range cases {
+		if got := resolveAwaitEventRig(tc.channel, tc.flag); got != tc.want {
+			t.Errorf("resolveAwaitEventRig(%q, %q) = %q, want %q", tc.channel, tc.flag, got, tc.want)
+		}
+	}
+}
+
+func TestRefineryEventPayloadCarriesRig(t *testing.T) {
+	payload := refineryEventPayload("rig-a", "MERGE_READY received")
+	found := false
+	for _, p := range payload {
+		if p == "rig=rig-a" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("MQ_SUBMIT payload has no rig: %v", payload)
 	}
 }

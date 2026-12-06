@@ -979,15 +979,23 @@ func nudgeRefinery(rigName, message string) {
 	// This is the programmatic bridge between mq submit and the event system.
 	townRoot, _ := workspace.FindFromCwd()
 	if townRoot != "" {
-		_, _ = channelevents.EmitToTown(townRoot, "refinery", "MQ_SUBMIT", []string{
-			"source=sling",
-			"message=" + message,
-		})
+		_, _ = channelevents.EmitToTown(townRoot, "refinery", "MQ_SUBMIT", refineryEventPayload(rigName, message))
 	}
 
 	t := tmux.NewTmux()
 	if err := t.NudgeSession(refinerySession, message); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to nudge refinery %s: %v\n", refinerySession, err)
+	}
+}
+
+// refineryEventPayload builds the MQ_SUBMIT payload. The rig field addresses
+// the event to that rig's refinery: the refinery channel is shared by all rigs
+// and await-event only consumes events for its own rig.
+func refineryEventPayload(rigName, message string) []string {
+	return []string{
+		"source=sling",
+		"rig=" + rigName,
+		"message=" + message,
 	}
 }
 

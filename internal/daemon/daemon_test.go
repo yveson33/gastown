@@ -986,3 +986,31 @@ func TestIsRigOperational_DockedRig(t *testing.T) {
 	}
 	t.Logf("Docked rig check returned: operational=%v, reason=%q", operational, reason)
 }
+
+// The refinery spawn gate for a rig must only count events addressed to that
+// rig (or legacy events without a rig).
+func TestHasPendingEventsForRig(t *testing.T) {
+	tmpDir := t.TempDir()
+	eventDir := filepath.Join(tmpDir, "events", "refinery")
+	if err := os.MkdirAll(eventDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(eventDir, "1-1-1.event"),
+		[]byte(`{"type":"MQ_SUBMIT","payload":{"rig":"rig-a"}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	d := &Daemon{config: &Config{TownRoot: tmpDir}}
+	if d.hasPendingEventsForRig("refinery", "rig-b") {
+		t.Error("rig-b must not see rig-a's event")
+	}
+	if !d.hasPendingEventsForRig("refinery", "rig-a") {
+		t.Error("rig-a must see its own event")
+	}
+	if err := os.WriteFile(filepath.Join(eventDir, "2-1-1.event"),
+		[]byte(`{"type":"PATROL_WAKE","payload":{"source":"witness"}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !d.hasPendingEventsForRig("refinery", "rig-b") {
+		t.Error("a legacy event without a rig must stay visible to every rig")
+	}
+}
